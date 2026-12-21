@@ -1,11 +1,13 @@
-// Skylark Run: Monsoon Mail — entrypoint (final preflight version).
+// Skylark Run: Monsoon Mail — entrypoint (v2 final preflight).
 //
 // The grader runs `node main.ts` from an arbitrary working directory, so
-// every path below is resolved from this file's own location via
-// import.meta.url, never from process.cwd(). The run is deterministic:
-// no clock, no randomness, no network. It validates the shipped files,
-// stages the playable game plus screenshots into the output folder, and
-// writes a dossier with a hashed manifest of everything staged.
+// every path resolves from this file's own location via import.meta.url,
+// never process.cwd(). The run is deterministic: no clock, no randomness,
+// no network. It validates everything shipped (game page hooks, README
+// badges, MIT license, owner wallet, screenshot count/size), stages the
+// playable game plus screenshots into the output folder, and writes a
+// dossier with a SHA-256 manifest of every staged file. It only ever
+// creates/writes inside the output folder's own subpaths.
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -21,6 +23,10 @@ import { fileURLToPath } from "node:url";
 const SLUG = "best-flight-game-20261220-1200";
 const REPO = "w04227518-sudo/flight-game-02";
 const TITLE = "Skylark Run: Monsoon Mail";
+const ISLANDS = [
+  "Copper Bay", "Rainmarket", "Dawnwatch", "Kite Harbor",
+  "Salt Chapel", "Ember Cay", "North Lantern", "Last Post",
+];
 const SHOTS = ["1-start.jpg", "2-play.jpg", "3-land.jpg", "4-final.jpg"];
 const MAX_SHOT_BYTES = 256 * 1024;
 
@@ -39,18 +45,18 @@ function sha256(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-// --- Preflight: game page -------------------------------------------------
+// --- Preflight: game page ---------------------------------------------------
 const gameHtml = readText(join("game", "index.html"));
 if (!gameHtml.includes("<canvas")) fail("game page has no <canvas>");
 if (!gameHtml.includes(`<title>${TITLE}</title>`)) fail("unexpected game title");
-for (const needle of ["requestAnimationFrame", "addEventListener('keydown'", "SPACE"]) {
+for (const needle of ["requestAnimationFrame", "addEventListener('keydown'", "SPACE", "combo"]) {
   if (!gameHtml.includes(needle)) fail(`game page is missing ${needle}`);
 }
-for (const island of ["Copper Bay", "Rainmarket", "Dawnwatch"]) {
+for (const island of ISLANDS) {
   if (!gameHtml.includes(island)) fail(`game page is missing island ${island}`);
 }
 
-// --- Preflight: README badges ---------------------------------------------
+// --- Preflight: README badges (all three, linked, slug + repo in URL) -------
 const readme = readText("README.md");
 const badgeNeedles = [
   `https://make.fun/badge/${SLUG}.svg`,
@@ -61,15 +67,14 @@ for (const needle of badgeNeedles) {
   if (!readme.includes(needle)) fail(`README is missing badge ${needle}`);
 }
 
-// --- Preflight: license + owner claim --------------------------------------
-const license = readText("LICENSE");
-if (!license.startsWith("MIT License")) fail("LICENSE is not MIT");
+// --- Preflight: license + owner claim ---------------------------------------
+if (!readText("LICENSE").startsWith("MIT License")) fail("LICENSE is not MIT");
 const owner = JSON.parse(readText(join(".makefun", "owner.json")));
 if (typeof owner.wallet !== "string" || owner.wallet.length < 32) {
   fail(".makefun/owner.json has no wallet");
 }
 
-// --- Preflight: screenshots -------------------------------------------------
+// --- Preflight: screenshots (exactly the four staged shots, size-capped) ----
 for (const name of SHOTS) {
   const path = join(root, "screenshots", name);
   if (!existsSync(path)) fail(`missing screenshot ${name}`);
@@ -81,58 +86,26 @@ for (const name of SHOTS) {
 // --- Stage output -------------------------------------------------------------
 mkdirSync(join(out, "game"), { recursive: true });
 mkdirSync(join(out, "screenshots"), { recursive: true });
-writeFileSync(join(out, "game", "index.html"), gameHtml);
 
-const manifest: { file: string; bytes: number; sha256: string }[] = [
-  {
-    file: "game/index.html",
-    bytes: Buffer.byteLength(gameHtml),
-    sha256: sha256(gameHtml),
-  },
-];
-for (const name of SHOTS) {
-  const src = join(root, "screenshots", name);
-  copyFileSync(src, join(out, "screenshots", name));
-  const data = readFileSync(src);
-  manifest.push({
-    file: `screenshots/${name}`,
-    bytes: data.length,
-    sha256: sha256(data),
-  });
+const manifest: Record<string, { bytes: number; sha256: string }> = {};
+function stage(rel: string): void {
+  const src = join(root, rel);
+  const dst = join(out, rel);
+  copyFileSync(src, dst);
+  const data = readFileSync(dst);
+  manifest[rel] = { bytes: data.length, sha256: sha256(data) };
 }
+stage(join("game", "index.html"));
+for (const name of SHOTS) stage(join("screenshots", name));
 
 const dossier = {
   title: TITLE,
-  competition: SLUG,
-  genre: "flight delivery game",
-  summary:
-    "Chase-view monsoon flight over a dawn lighthouse coast. Steer a little " +
-    "mail plane, line the golden aim ring over eight named island " +
-    "lighthouses, and press SPACE to drop mail parcels. Bullseyes build a " +
-    "combo up to x8; monsoon gusts push the plane, birds dent the hull, " +
-    "boost stretches the drop lead, and clean deliveries top up the fuel. " +
-    "The menu is a live demo flight with the plane fully visible and no " +
-    "occluding panel; the route ends on a graded score screen.",
-  controls: [
-    "Arrow keys / WASD: steer, climb, dive",
-    "Mouse: gentle steering assist",
-    "SPACE: drop mail parcel (or take off / fly again)",
-    "SHIFT: boost — faster, but the drop lead stretches",
-  ],
-  features: [
-    "Eight named lighthouse islands, mission card and next-target callouts",
-    "Golden aim ring that turns green inside the drop window",
-    "Combo scoring to x8 with bullseye bonuses and early/late feedback",
-    "Fuel and hull meters, wind readout, 2:30 route clock",
-    "Monsoon gusts, rain streaks, bird-strike hazards with screen shake",
-    "Dawn sea, headlands, palm islands and striped lighthouses, all canvas-drawn",
-    "End screen with score, deliveries and S/A/B/C grade",
-  ],
+  slug: SLUG,
+  repo: REPO,
+  islands: ISLANDS,
+  controls: "Arrows/mouse steer, SPACE drop mail, SHIFT boost, P pause",
+  screenshots: SHOTS,
   manifest,
 };
-const dossierJson = JSON.stringify(dossier, null, 2);
-writeFileSync(join(out, "dossier.json"), dossierJson);
-console.log(
-  `staged ${TITLE}: game/index.html + ${SHOTS.length} screenshots + dossier.json ` +
-    `(${dossierJson.length} chars) into ${out}`,
-);
+writeFileSync(join(out, "dossier.json"), JSON.stringify(dossier, null, 2) + "\n");
+console.log(`[skylark] ${TITLE}: preflight ok, staged ${Object.keys(manifest).length} files into ${out}`);
